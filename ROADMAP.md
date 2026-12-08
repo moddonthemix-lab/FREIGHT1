@@ -1,24 +1,63 @@
-# Freight Command — Product roadmap
+# Freight Command — Master development roadmap
+Updated 2026-12-07. Mission: acquire profitable work through load boards, freight brokers, direct shippers, government procurement, dedicated freight contracts and logistics companies; operate a hybrid owner-operator and hired-driver fleet. Owners may drive when needed, subject to the same eligibility checks.
 
-Mission: help carriers acquire recurring customers and profitable freight before expanding into a full transportation management platform.
+Status key: [Completed] existing verified foundation or implemented local feature (not a production certification); [In progress] implementation or testing underway; [Planned] not built; [Research] decision or external dependency unresolved.
 
-## Priorities
-- [x] Enterprise interface (source committed; deployment and browser testing pending)
-- [ ] Secure accounts, authorization, tenant-scoped D1 database, backups
-- [ ] Direct shipper discovery with source provenance, equipment and service-area filters, lead scoring and verification
-- [ ] Shared CRM, quotes, pipeline and follow-up tasks
-- [ ] Authorized freight feeds and total-mile profitability analysis
-- [ ] Commercial and government procurement opportunities
-- [ ] Reviewed outreach drafts, consent/opt-out controls and follow-up workflows
-- [ ] Dispatch, routes, fleet and driver management
-- [ ] Revenue and financial intelligence center
-- [ ] Invoicing, payments and receivables
-- [ ] Compliance document workflows (operational compliance required from day one)
-- [ ] Executive reporting and forecasting
-- [ ] Multi-tenant commercial SaaS and subscriptions
+## 0. Existing foundation
+- [Completed] Enterprise dashboard, navigation, responsive UI, company profile, local prospect CRM, follow-up dates, local JSON export, estimated load profitability calculator and external freight source links.
+- [Completed] Worker runtime and D1 binding; health checks and initial companies/members/leads/followups schema confirmed by owner.
+- [In progress] Shipper Intelligence: OSM/Overpass bounded queries, alternate endpoint, contact fields, distance ranking, source links and local CRM capture. User observed HTTP 502 before latest fix; retest required.
+- [In progress] Contract Intelligence: federal SAM search code, filters, official links, local watchlist; API key and protected search token configuration and live testing pending. State/commercial sources are links only.
+- [Planned] Shared CRM persistence, authenticated API, tenant authorization, backups. Existing UI records stay local; no confidential/driver records or real dispatch through public prototype.
 
-## Revenue center — planned scope
-Gross billed revenue, cash collected, outstanding invoices and aging, operating costs, estimated and actual operating profit, revenue and cost per total mile, deadhead miles, margins per load/truck/customer/lane, weekly/monthly trends, cash-flow forecasts and CSV exports. Distinguish booked, billed and collected amounts; reconcile against actual transactions; do not treat estimated load profit as realized earnings.
+## 1. Revenue and opportunity acquisition
+- [In progress] Shipper Intelligence, direct customer prospect acquisition, source provenance and directory reliability.
+- [In progress] Contract Intelligence and federal procurement search.
+- [Planned] Authorized live load feeds, freight broker directory and relationships, state/local government opportunities, dedicated and recurring freight, logistics company/subcontracting opportunities, automated discovery where permitted.
+- [Research] Provider selection, API access, costs, quotas, terms, carrier eligibility and procurement qualifications.
 
-## Immediate next milestone
-Secure a shared workspace before storing confidential information. Configure Cloudflare Access for authorized family members and D1; implement server-side authentication and authorization, migrations and tests. Next, implement a licensed/public business discovery source with cost controls and manual verification. No fake leads or unsupported live-load claims.
+## 2. Lead and contract management
+- [Completed] Local potential-lead CRM and estimated load profit calculator.
+- [Planned] Separate prospect, qualified lead, posted/verified available load, negotiation, bid submitted, booked/confirmed job, active recurring contract and completed/cancelled states; source, verification timestamp and booking evidence required. A solicitation or interested prospect is not a booked job. Expire stale availability; distinguish sources-sought notices from bid-ready solicitations.
+- [Planned] Customer/broker contact history, quotes, bid and award tracking, estimated revenue/cost/margin per opportunity, secured job conversion and actual results. Preserve existing CRM records and migrate deliberately after authorization.
+
+## 3. Driver management and insurance compliance
+- [Research] Insurer-specific driver eligibility, approval workflow, exclusions, coverage scope and applicable legal qualifications; obtain written criteria from actual provider. Do not assume universal age or experience thresholds.
+- [Planned] Driver applications/profiles, CDL and qualifications where applicable, driving history/experience, eligibility requirements, insurer approval evidence, dates and coverage restrictions, secure document storage and expiry alerts, availability, approved/pending/rejected/inactive status.
+- [Planned] Server-side fail-closed dispatch gate: require current documented insurer approval AND applicable driver qualifications, availability, vehicle/equipment compatibility and hours-of-service eligibility; unknown, expired, revoked, rejected, inactive or pending status blocks assignments. Recheck at assignment, reassignment and before dispatch; log decisions. Applies equally to owners driving. Insurer approval is not a substitute for legal qualification. No automatic override.
+
+## 4. Dispatch and operations
+- [Planned] Assign jobs to eligible owner or employee drivers; truck and trailer assignment, pickup/delivery schedules, job tracking, status and availability, proof of delivery, completed history, recurring assignments and driver mobile portal. Gate real assignments on security, driver approval and fleet readiness; use manual/demo workflow before production.
+
+## 5. Fleet management
+- [Planned] Truck/trailer profiles, availability, maintenance scheduling, registration/insurance records, fuel/mileage, operating expenses per vehicle; prevent unsafe or unavailable equipment assignments.
+
+## 6. Revenue and financial management
+- [Completed] Local estimated profit calculator (not realized earnings).
+- [Planned] Gross booked/billed/collected revenue, net profit with clearly defined accounting basis, revenue by driver/truck/customer/contract, fuel, insurance, driver compensation/payroll, maintenance, invoicing/payment tracking, outstanding payments/aging, total-mile cost and revenue, per-load profit, weekly/monthly/quarterly/annual reporting, cash flow, forecasts and CSV export. Separate owner labor from operating profits; reconcile against actual transactions.
+
+## 7. Company administration
+- [Completed] Local company profile; initial database member schema only.
+- [Planned] Owner/admin/dispatcher/driver accounts, least privilege, tenant-scoped authorization, company documents, compliance management, audit history, secure storage and retention/backups. Login UI deferred by owner; security is mandatory before private data, real driver records or operational writes. No secrets in repository or browser.
+
+## 8. Automation and intelligence
+- [In progress] Interactive business discovery and federal search implementation.
+- [Planned] Supported new freight/direct customer/contract monitoring, relevance and estimated-profit ranking, document/insurance expiry flags, eligible-driver and available-vehicle recommendations, operational/financial reports, reviewed outreach drafts with opt-out controls. Human approval for bids, bookings, driver approvals, assignments and financial actions; no unsupported scraping or guaranteed-work claims.
+
+## 9. Integration research
+- [Research] Which load boards, brokers and logistics partners to use; authorized API availability, costs, access requirements and usage rights.
+- [Research] Trucks, trailers, freight types, operating territories, service areas, authority and carrier qualifications.
+- [Research] Actual insurance provider and written driver requirements; government/commercial contract eligibility; automated versus manual processes.
+- [Research] Evaluate DAT, Truckstop, Amazon Relay, Uber Freight, 123Loadboard and broker portals based on actual company needs; no assumption of accessible APIs.
+
+## Dependency-ordered milestones and acceptance gates
+1. Shipper Intelligence: retest latest deployment with Tampa Bay, manufacturing, 5 km; verify real source links, distance, contacts as available, no duplicates, save/reload CRM, explicit empty/error states. If both free endpoints fail, diagnose HTTP/network errors and evaluate suitable provider before further retries. No fabricated results.
+2. Contract Intelligence: configure SAM_API_KEY and CONTRACT_SEARCH_TOKEN as Worker secrets, test searches, deadlines, notice types, official links, watchlist and unauthorized access; verify API schema, pagination and eligibility. No credentials in chat or GitHub.
+3. Live freight and broker research: choose providers and equipment/territories; add one authorized integration at a time, validate freshness, rate/mileage and availability against source; fallback to official links/manual entry where API unavailable.
+4. Opportunity lifecycle and broker/customer CRM: evidence-based statuses, quotes, bids, confirmed bookings and profit estimates; prototype locally. Implement authenticated shared storage before confidential records.
+5. Administration/security, driver eligibility and fleet readiness: actual insurer criteria, secure role-based data and document access, audit, approval gates and tests. Required before real driver or dispatch workflows.
+6. Dispatch and operations: assign eligible drivers (owners included) and available equipment; test blocked cases and proof of delivery; then driver portal and recurring assignments.
+7. Revenue center, expenses, invoicing and payroll tracking; reconcile actual financial data and validate reports.
+8. Automation, executive reporting and forecasting; future commercial SaaS/multi-tenant subscriptions after production controls.
+
+Test each module before advancing. Preserve working features and browser data; prefer incremental changes, migrations and regression tests. Do not rebuild unnecessarily. Current milestone is Shipper Intelligence reliability; this roadmap update changes documentation only.
