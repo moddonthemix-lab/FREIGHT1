@@ -1,27 +1,53 @@
+const contractCodes=['484110','484121','484122','484220','484230','492110','488510'];
+const contractKinds=['o','k','r','p','s','a','all'];
+const contractCache=new Map();
+let samBusy=false;
 async function searchContracts(request, env) {
  const reply=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
  if(request.method!=='GET')return reply({error:'Method not allowed'},405);
  if(!env.SAM_API_KEY||!env.CONTRACT_SEARCH_TOKEN)return reply({error:'Live SAM search has not been configured. Use the official portals below.'},503);
  const token=request.headers.get('Authorization')||'';
  if(token!=='Bearer '+env.CONTRACT_SEARCH_TOKEN)return reply({error:'A valid search access code is required.'},401);
- const p=new URL(request.url).searchParams, code=p.get('code')||'484121', state=p.get('state')||'', kind=p.get('kind')||'o';
- if(!['484110','484121','484122','484220','484230','492110','488510'].includes(code)||!/^([A-Z]{2})?$/.test(state)||!['o','k','r','p'].includes(kind))return reply({error:'Invalid filters'},400);
- const days=Number(p.get('days')||90);if(![30,90,180].includes(days))return reply({error:'Invalid date range'},400);
- const now=new Date(), from=new Date(now.getTime()-days*86400000), fmt=d=>[String(d.getUTCMonth()+1).padStart(2,'0'),String(d.getUTCDate()).padStart(2,'0'),d.getUTCFullYear()].join('/');
+ const p=new URL(request.url).searchParams,code=p.get('code')??'484121',state=(p.get('state')||'').toUpperCase(),kind=p.get('kind')||'all',title=(p.get('title')||'').trim();
+ const days=Number(p.get('days')||90),page=Number(p.get('page')||0),limit=100;
+ if((code&&!contractCodes.includes(code))||!/^([A-Z]{2})?$/.test(state)||!contractKinds.includes(kind)||title.length>100||(!code&&!title)||![30,90,180,365].includes(days)||!Number.isInteger(page)||page<0||page>99)return reply({error:'Invalid filters. Select a freight category or enter a title keyword.'},400);
+ const now=new Date(),from=new Date(now.getTime()-days*86400000),fmt=d=>[String(d.getUTCMonth()+1).padStart(2,'0'),String(d.getUTCDate()).padStart(2,'0'),d.getUTCFullYear()].join('/');
+ const key=JSON.stringify([code,state,kind,title.toLowerCase(),days,page,fmt(now)]);
+ const cached=contractCache.get(key);
+ if(cached&&Date.now()-cached.fetchedAt<300000)return reply({...cached,cached:true});
+ if(samBusy)return reply({error:'Another SAM search is running. Please wait and try again.'},429);
  const u=new URL('https://api.sam.gov/opportunities/v2/search');
- for(const [k,v] of Object.entries({api_key:env.SAM_API_KEY,postedFrom:fmt(from),postedTo:fmt(now),ncode:code,ptype:kind,limit:'100',offset:'0'}))u.searchParams.set(k,v);
+ for(const [k,v] of Object.entries({api_key:env.SAM_API_KEY,postedFrom:fmt(from),postedTo:fmt(now),limit:String(limit),offset:String(page)}))u.searchParams.set(k,v);
+ if(code)u.searchParams.set('ncode',code);
+ if(title)u.searchParams.set('title',title);
  if(state)u.searchParams.set('state',state);
+ if(kind==='all')for(const t of ['o','k','r','p','s'])u.searchParams.append('ptype',t);else u.searchParams.set('ptype',kind);
+ const history=kind==='a';
+ samBusy=true;
  try {
  const r=await fetch(u,{signal:AbortSignal.timeout(25000)});
- if(r.status===404)return reply({items:[],total:0});
- if(!r.ok)return reply({error:'SAM.gov returned HTTP '+r.status+'. Check API credentials, quota or filters.'},502);
- const data=await r.json();
- if(!Array.isArray(data.opportunitiesData))return reply({error:'Unexpected response from SAM.gov'},502);
- const items=data.opportunitiesData.filter(x=>x.active==='Yes'&&/^[a-fA-F0-9]{32}$/.test(x.noticeId||'')&&Number.isFinite(Date.parse(x.responseDeadLine||x.responseDeadline||''))&&Date.parse(x.responseDeadLine||x.responseDeadline)>Date.now()).map(x=>({id:x.noticeId,title:x.title||'Untitled notice',agency:x.fullParentPathName||x.department||'',number:x.solicitationNumber||'',deadline:x.responseDeadLine||x.responseDeadline,type:x.type||'',posted:x.postedDate||'',setAside:x.typeOfSetAsideDescription||x.setAside||'',state:x.placeOfPerformance?.state?.code||'',source:'https://sam.gov/opp/'+x.noticeId+'/view'})).sort((a,b)=>Date.parse(a.deadline)-Date.parse(b.deadline));
- return reply({items,total:data.totalRecords??items.length,limit:100});
- }catch{return reply({error:'SAM.gov request failed or timed out. Use the official portal to check availability.'},502)}
+ if(r.status!==404&&!r.ok)return reply({error:r.status===429?'SAM.gov request limit reached. Wait for your quota to reset.':'SAM.gov returned HTTP '+r.status+'. Check API credentials, quota or filters.'},r.status===429?429:502);
+ const data=r.status===404?{opportunitiesData:[],totalRecords:0}:await r.json();
+ if(!Array.isArray(data.opportunitiesData)&&Number(data.totalRecords)!==0)return reply({error:'Unexpected response from SAM.gov'},502);
+ const raw=Array.isArray(data.opportunitiesData)?data.opportunitiesData:[],total=Number(data.totalRecords);
+ if(!Number.isFinite(total)||total<0)return reply({error:'Unexpected source result count from SAM.gov'},502);
+ const items=[],seen=new Set();let excluded=0;
+ for(const x of raw){
+  const id=x.noticeId,deadline=x.responseDeadLine||x.responseDeadline||x.reponseDeadLine||'',deadlineTime=Date.parse(deadline),noticeType=String(x.type||''),early=/sources sought|pre.?solicitation|special notice/i.test(noticeType),isAward=/award notice/i.test(noticeType);
+  if(!/^[a-fA-F0-9]{32}$/.test(id||'')||seen.has(id)){excluded++;continue}
+  const active=String(x.active).toLowerCase()==='yes',future=Number.isFinite(deadlineTime)&&deadlineTime>now.getTime();
+  if(history?!isAward:(!active||isAward||(!future&&!(early&&!deadline)))){excluded++;continue}
+  seen.add(id);
+  const award=history&&x.award&&typeof x.award==='object'?{amount:x.award.amount??null,date:x.award.date||'',number:x.award.number||'',awardee:x.award.awardee?.name||''}:null;
+  const classification=history?'Award history':early?'Market research / early notice':'Future response deadline';
+  items.push({id,title:x.title||'Untitled notice',agency:x.fullParentPathName||x.department||'',number:x.solicitationNumber||'',deadline,type:noticeType,posted:x.postedDate||'',naics:x.naicsCode||'',setAside:x.typeOfSetAsideDescription||x.setAside||'',state:x.placeOfPerformance?.state?.code||'',source:'https://sam.gov/opp/'+id+'/view',classification,award,active});
+ }
+ items.sort((a,b)=>history?String(b.award?.date||b.posted).localeCompare(String(a.award?.date||a.posted)):(Date.parse(a.deadline)||Infinity)-(Date.parse(b.deadline)||Infinity));
+ const body={items,total,limit,page,received:raw.length,excluded,hasNext:(page+1)*limit<total&&raw.length>0&&page<99,history,fetchedAt:Date.now(),cached:false};
+ if(contractCache.size>=60)contractCache.delete(contractCache.keys().next().value);contractCache.set(key,body);
+ return reply(body);
+ }catch{return reply({error:'SAM.gov request failed or timed out. Use the official portal to check availability.'},502)}finally{samBusy=false}
 }
-
 const shipperFilters={warehouse:['["building"="warehouse"]','["industrial"="warehouse"]'],factory:['["industrial"="factory"]','["man_made"="works"]'],wholesale:['["shop"="wholesale"]','["office"="wholesale"]'],logistics:['["industrial"="logistics"]','["office"="logistics"]']};
 const shipperCache=new Map();
 let directoryBusy=false;
