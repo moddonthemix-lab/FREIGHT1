@@ -3,6 +3,13 @@ Updated 2026-12-18. Mission: acquire profitable work through load boards, freigh
 
 Status key: [Completed] existing verified foundation or implemented local feature (not a production certification); [In progress] implementation or testing underway; [Planned] not built; [Research] decision or external dependency unresolved.
 
+## Operating focus — confirmed by owner 2026-12-18
+- Prioritize semi-truck / tractor-trailer flatbed and open-deck freight; retain dry van, reefer, power-only and other supported categories as secondary equipment options. Do not assume step-deck, lowboy/RGN, oversize, overweight or specialized capabilities without confirmed equipment, authorization and insurance.
+- Target construction materials, steel/metals, lumber, heavy equipment dealers, industrial machinery and precast/concrete suppliers for direct-customer research. Research shipping demand before qualification.
+- Federal procurement: prioritize flatbed title searches and local/long-distance specialized freight NAICS 484220/484230; retain general freight filters. Codes are search categories, not proof of eligibility or equipment fit.
+- Live load feed: prioritize flatbed equipment filters and source-confirmed load availability; capture weight, dimensions, commodity, tarp/securement/accessorial requirements, deadhead and total miles; then assess equipment/driver eligibility and profitability. No automatic booking or unverified load claims.
+- [Implemented] Flatbed-focused direct research choices, one-click contract presets, flatbed default for new practice jobs and new company profiles, ready fictional flatbed combination added without resetting existing practice data. Browser retest pending; no change to live directory provider or production authority.
+
 ## 0. Existing foundation
 - [Completed] Enterprise dashboard, navigation, responsive UI, company profile, local prospect CRM, follow-up dates, local JSON export, estimated load profitability calculator and external freight source links.
 - [Completed] Worker runtime and D1 binding; health checks and initial companies/members/leads/followups schema confirmed by owner.
