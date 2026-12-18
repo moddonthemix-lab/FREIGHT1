@@ -1,12 +1,12 @@
 # Freight Command — Master development roadmap
-Updated 2026-12-07. Mission: acquire profitable work through load boards, freight brokers, direct shippers, government procurement, dedicated freight contracts and logistics companies; operate a hybrid owner-operator and hired-driver fleet. Owners may drive when needed, subject to the same eligibility checks.
+Updated 2026-12-18. Mission: acquire profitable work through load boards, freight brokers, direct shippers, government procurement, dedicated freight contracts and logistics companies; operate a hybrid owner-operator and hired-driver fleet. Owners may drive when needed, subject to the same eligibility checks.
 
 Status key: [Completed] existing verified foundation or implemented local feature (not a production certification); [In progress] implementation or testing underway; [Planned] not built; [Research] decision or external dependency unresolved.
 
 ## 0. Existing foundation
 - [Completed] Enterprise dashboard, navigation, responsive UI, company profile, local prospect CRM, follow-up dates, local JSON export, estimated load profitability calculator and external freight source links.
 - [Completed] Worker runtime and D1 binding; health checks and initial companies/members/leads/followups schema confirmed by owner.
-- [In progress] Shipper Intelligence: OSM/Overpass bounded queries, alternate endpoint, contact fields, distance ranking, source links and local CRM capture. User observed HTTP 502 before latest fix; retest required.
+- [In progress] Shipper Intelligence: OSM/Overpass bounded queries, alternate endpoint, contact fields, distance ranking, source links and local CRM capture. Owner retested and reported HTTP 502 / network timeout. Discovery moved to bounded Worker-side requests with alternate provider, short-lived per-isolate cache and request cooldown; research links generated on failure. Backend mock tests passed; deployed live search retest required. Public provider availability remains unguaranteed.
 - [In progress] Contract Intelligence: federal SAM search code, filters, official links, local watchlist; API key and protected search token configuration and live testing pending. State/commercial sources are links only.
 - [Planned] Shared CRM persistence, authenticated API, tenant authorization, backups. Existing UI records stay local; no confidential/driver records or real dispatch through public prototype.
 
@@ -18,6 +18,7 @@ Status key: [Completed] existing verified foundation or implemented local featur
 
 ## 2. Lead and contract management
 - [Completed] Local potential-lead CRM and estimated load profit calculator.
+- [In progress] Edit saved prospect details in place (preserve identity and pipeline stage), cancel edits and retain local records. Browser acceptance test pending.
 - [Planned] Separate prospect, qualified lead, posted/verified available load, negotiation, bid submitted, booked/confirmed job, active recurring contract and completed/cancelled states; source, verification timestamp and booking evidence required. A solicitation or interested prospect is not a booked job. Expire stale availability; distinguish sources-sought notices from bid-ready solicitations.
 - [Planned] Customer/broker contact history, quotes, bid and award tracking, estimated revenue/cost/margin per opportunity, secured job conversion and actual results. Preserve existing CRM records and migrate deliberately after authorization.
 
@@ -51,7 +52,7 @@ Status key: [Completed] existing verified foundation or implemented local featur
 - [Research] Evaluate DAT, Truckstop, Amazon Relay, Uber Freight, 123Loadboard and broker portals based on actual company needs; no assumption of accessible APIs.
 
 ## Dependency-ordered milestones and acceptance gates
-1. Shipper Intelligence: retest latest deployment with Tampa Bay, manufacturing, 5 km; verify real source links, distance, contacts as available, no duplicates, save/reload CRM, explicit empty/error states. If both free endpoints fail, diagnose HTTP/network errors and evaluate suitable provider before further retries. No fabricated results.
+1. Shipper Intelligence: retest latest deployment with Tampa Bay, manufacturing, 5 km; verify real source links, distance, contacts as available, no duplicates, save/reload CRM, explicit empty/error states. If both free endpoints fail after Worker-side change, research a reliable authorized directory provider before further retries. No fabricated results.
 2. Contract Intelligence: configure SAM_API_KEY and CONTRACT_SEARCH_TOKEN as Worker secrets, test searches, deadlines, notice types, official links, watchlist and unauthorized access; verify API schema, pagination and eligibility. No credentials in chat or GitHub.
 3. Live freight and broker research: choose providers and equipment/territories; add one authorized integration at a time, validate freshness, rate/mileage and availability against source; fallback to official links/manual entry where API unavailable.
 4. Opportunity lifecycle and broker/customer CRM: evidence-based statuses, quotes, bids, confirmed bookings and profit estimates; prototype locally. Implement authenticated shared storage before confidential records.
@@ -60,4 +61,4 @@ Status key: [Completed] existing verified foundation or implemented local featur
 7. Revenue center, expenses, invoicing and payroll tracking; reconcile actual financial data and validate reports.
 8. Automation, executive reporting and forecasting; future commercial SaaS/multi-tenant subscriptions after production controls.
 
-Test each module before advancing. Preserve working features and browser data; prefer incremental changes, migrations and regression tests. Do not rebuild unnecessarily. Current milestone is Shipper Intelligence reliability; this roadmap update changes documentation only.
+Test each module before advancing. Preserve working features and browser data; prefer incremental changes, migrations and regression tests. Do not rebuild unnecessarily. Current milestone is Shipper Intelligence reliability and lead editing. Business-partner information collection is deferred at owner request until required for integration selection or compliance; no need to gather it for this milestone.
