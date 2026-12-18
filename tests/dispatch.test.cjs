@@ -1,0 +1,26 @@
+const assert=require('node:assert/strict'),fs=require('node:fs');
+const h=fs.readFileSync(require('node:path').join(__dirname,'../public/index.html'),'utf8');
+const initial=h.slice(h.indexOf('const initialDispatch='),h.indexOf('let dispatchState='));
+const core=h.slice(h.indexOf('const activeDispatch='),h.indexOf('function applyDispatch('));
+new Function('assert',initial+core+`
+const state=initialDispatch(),job={id:'J1',equipment:'Dry van',status:'Unassigned',events:[]};
+state.jobs.push(job,{...job,id:'J2'});
+assert.match(dispatchTransition(state,'J1','assign','D02','V01').error,/insurance/);
+assert.match(dispatchTransition(state,'J1','assign','D01','V02').error,/match/);
+assert.match(dispatchTransition(state,'J1','assign','D01','V03').error,/not ready/);
+let s=dispatchTransition(state,'J1','assign','D03','V01').next;assert.equal(s.jobs[0].status,'Assigned');
+assert.match(dispatchTransition(s,'J2','assign','D03','V01').error,/already assigned/);
+s.drivers=s.drivers.map(x=>x.id==='D03'?{...x,insurance:'Expired'}:x);
+assert.match(dispatchTransition(s,'J1','start').error,/insurance/);
+s.drivers=s.drivers.map(x=>x.id==='D03'?{...x,insurance:'Approved',hours:'Unknown'}:x);
+assert.match(dispatchTransition(s,'J1','start').error,/hours/);
+s.drivers=s.drivers.map(x=>x.id==='D03'?{...x,hours:'Ready'}:x);
+s=dispatchTransition(s,'J1','start').next;assert.equal(s.jobs[0].status,'In transit');
+assert.match(dispatchTransition(s,'J1','unassign').error,/not available/);
+s=dispatchTransition(s,'J1','deliver').next;assert.equal(s.jobs[0].status,'Delivered');assert.equal(s.jobs[0].events.length,3);
+s=dispatchTransition(s,'J2','assign','D03','V01').next;assert.equal(s.jobs[1].status,'Assigned');s=dispatchTransition(s,'J2','unassign').next;assert.equal(s.jobs[1].status,'Unassigned');assert.equal(s.jobs[1].driverId,'');
+s=dispatchTransition(s,'J2','cancel').next;assert.equal(s.jobs[1].status,'Canceled');assert.match(dispatchTransition(s,'J2','assign','D01','V01').error,/not available/);
+assert.equal(state.jobs[0].status,'Unassigned');
+assert.equal(initialDispatch().jobs.length,0);
+console.log('PASS: pending approval, wrong equipment, maintenance, owner eligibility, double booking, expired insurance, unconfirmed hours, safe transitions, release after delivery, cancellation and reset.');
+`)(assert);
