@@ -89,8 +89,52 @@ async function searchShippers(request){
  try{const result=await work;return reply(result.body,result.status)}finally{directoryBusy=false}
 }
 
+
+const uberEquipment=['FLAT_BED','VAN','REFRIGERATED','POWER_ONLY','DECK','CONESTOGA'];
+const uberSandboxScope='freight.carriers.loads';
+let uberTokenCache=null,uberSearching=false,uberNextSearch=0;
+function uberSearchPayload(input,now=Date.now()){
+ const point=(lat,lon,radius)=>typeof lat==='number'&&typeof lon==='number'&&Number.isFinite(lat)&&Number.isFinite(lon)&&Math.abs(lat)<=90&&Math.abs(lon)<=180&&(lat!==0||lon!==0)&&[50,100,200].includes(radius)?{center_location:{latitude:lat,longitude:lon},radius}:null;
+ const source=point(input.lat,input.lon,input.radius),destination=input.destination==null?null:point(input.destination.lat,input.destination.lon,input.destination.radius);
+ const start=input.start,end=input.end,equipment=input.equipment,cursor=input.cursor;
+ if(!source||(input.destination!=null&&!destination)||!uberEquipment.includes(equipment)||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<now-15*60000||start>now+14*86400000||end<=start||end-start>7*86400000||end<=now||(cursor!=null&&(typeof cursor!=='string'||cursor.length>12000)))throw Error('Invalid search filters. Choose a valid location, equipment, and pickup window of up to seven days.');
+ const payload={carrier_load_search_filters:{source_filter:source,equipment_filter:{equipment_types:[equipment]},start_time_filter:{date_start:start,date_end:end}},page_size:25,sort_type:'DEADHEAD'};
+ if(destination)payload.carrier_load_search_filters.destination_filter=destination;if(cursor)payload.continuous_token=cursor;return payload
+}
+async function uberReadJson(request,max=18000){const reader=request.body?.getReader();if(!reader)throw Error('Missing request');let total=0,parts=[];try{for(;;){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>max){await reader.cancel();throw Error('Request too large')}parts.push(value)}const bytes=new Uint8Array(total);let at=0;for(const part of parts){bytes.set(part,at);at+=part.byteLength}const input=JSON.parse(new TextDecoder().decode(bytes));if(!input||typeof input!=='object'||Array.isArray(input))throw Error('Invalid request');return input}finally{reader.releaseLock()}}
+function uberSafeResult(raw){const txt=(v,n=250)=>typeof v==='string'?v.slice(0,n):'';const time=v=>{const t=typeof v==='number'&&Number.isFinite(v)?v:typeof v==='string'?Date.parse(v):NaN;return Number.isFinite(t)&&Math.abs(t)<=8640000000000000?new Date(t).toISOString():''};
+ if(!raw||typeof raw!=='object'||!Array.isArray(raw.carrier_loads))throw Error('Invalid response');
+ const items=[],ids=new Set();for(const x of raw.carrier_loads.slice(0,25)){if(!x||typeof x!=='object'||typeof x.carrier_load_id!=='string'||!x.carrier_load_id||!Array.isArray(x.stops)||ids.has(x.carrier_load_id))continue;ids.add(x.carrier_load_id);const p=x.carrier_load_properties||{};
+ items.push({id:txt(x.carrier_load_id),reference:txt(x.carrier_load_external_id),equipment:txt(x.trailer_type),price:txt(p.price),distance:txt(p.distance),weight:txt(p.weight),ratePerDistance:txt(p.rate_per_distance),pickupDeadhead:txt(x.dead_head),dropoffDeadhead:txt(x.drop_off_dead_head),stops:x.stops.filter(s=>s&&typeof s==='object').slice(0,50).map(s=>({location:txt(s.location_text),type:txt(s.stop_task_type),appointmentStart:time(s.appointment_start_time),appointmentEnd:time(s.appointment_end_time),commodity:txt(s.commodity)}))});
+ }return {items,cursor:typeof raw.continuous_token==='string'&&raw.continuous_token.length<=12000?raw.continuous_token:'',received:raw.carrier_loads.length};
+}
+async function uberSandboxSearch(request,env){
+ const reply=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
+ if(request.method!=='POST')return reply({error:'Method not allowed'},405);
+ if(env.UBER_SANDBOX_ENABLED!=='true'||!env.UBER_SANDBOX_CLIENT_ID||!env.UBER_SANDBOX_CLIENT_SECRET||env.UBER_SANDBOX_SCOPE!==uberSandboxScope||typeof env.UBER_SEARCH_ACCESS_CODE!=='string'||env.UBER_SEARCH_ACCESS_CODE.length<32)return reply({error:'Uber sandbox search is not configured. Wait for approved client credentials and scope.'},503);
+ if(request.headers.get('Authorization')!=='Bearer '+env.UBER_SEARCH_ACCESS_CODE)return reply({error:'A valid sandbox search access code is required.'},401);
+ if(!request.headers.get('Content-Type')?.toLowerCase().startsWith('application/json'))return reply({error:'JSON required'},415);
+ let payload;try{payload=uberSearchPayload(await uberReadJson(request))}catch{return reply({error:'Invalid search request. Check locations, equipment, radius, and pickup dates.'},400)}
+ if(uberSearching||Date.now()<uberNextSearch)return reply({error:'Please wait before another sandbox search.'},429);
+ uberSearching=true;uberNextSearch=Date.now()+3000;
+ try{
+  // Only the provider-approved application scope; user-delegated OAuth is deliberately unsupported until approved and implemented.
+  let token=uberTokenCache&&uberTokenCache.clientId===env.UBER_SANDBOX_CLIENT_ID&&uberTokenCache.expiresAt>Date.now()?uberTokenCache.token:'';
+  if(!token){
+   const oauth=await fetch('https://login.uber.com/oauth/v2/token',{method:'POST',redirect:'error',headers:{'Content-Type':'application/x-www-form-urlencoded',Accept:'application/json'},body:new URLSearchParams({client_id:env.UBER_SANDBOX_CLIENT_ID,client_secret:env.UBER_SANDBOX_CLIENT_SECRET,grant_type:'client_credentials',scope:env.UBER_SANDBOX_SCOPE}),signal:AbortSignal.timeout(15000)});
+   if(!oauth.ok){if(oauth.status===429)uberNextSearch=Date.now()+60000;return reply({error:'Uber OAuth returned HTTP '+oauth.status+'. Check approved sandbox credentials and scope.'},oauth.status===429?429:502)}
+   const auth=await oauth.json();if(typeof auth.access_token!=='string'||!auth.access_token||String(auth.token_type).toLowerCase()!=='bearer')return reply({error:'Uber OAuth did not return a usable bearer token.'},502);
+   token=auth.access_token;const expires=Number(auth.expires_in);uberTokenCache=Number.isFinite(expires)&&expires>60?{clientId:env.UBER_SANDBOX_CLIENT_ID,token,expiresAt:Date.now()+Math.min(expires-60,3600)*1000}:null;
+  }
+  const result=await fetch('https://sandbox-api.uber.com/v1/freight/carriers/loads/search',{method:'POST',redirect:'error',headers:{'Content-Type':'application/json',Accept:'application/json',Authorization:'Bearer '+token},body:JSON.stringify(payload),signal:AbortSignal.timeout(20000)});
+  if(!result.ok){if(result.status===401||result.status===403)uberTokenCache=null;if(result.status===429)uberNextSearch=Date.now()+60000;return reply({error:'Uber sandbox search returned HTTP '+result.status+'. Verify sandbox access, scope and filters.'},result.status===429?429:502)}
+  const clean=uberSafeResult(await result.json());return reply({...clean,environment:'sandbox',fetchedAt:new Date().toISOString()});
+ }catch{return reply({error:'Uber sandbox request failed or returned an unexpected response.'},502)}finally{uberSearching=false}
+}
+
 export default { async fetch(request, env) {
  const url = new URL(request.url);
+ if (url.pathname === '/api/uber-sandbox/search') return uberSandboxSearch(request,env);
  if (url.pathname === '/api/shippers') return searchShippers(request);
  if (url.pathname === '/api/contracts') return searchContracts(request, env);
  if (url.pathname === '/api/health') {
