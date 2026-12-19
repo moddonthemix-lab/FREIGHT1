@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import worker from '../worker.js';
+const pair=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
+const jwk={...await crypto.subtle.exportKey('jwk',pair.publicKey),kid:'mock-kid',alg:'RS256',use:'sig'};
+const issuer='https://test-team.cloudflareaccess.com',aud='test-audience',now=Math.floor(Date.now()/1000);
+const base={type:'app',iss:issuer,aud:[aud],exp:now+600,iat:now-10,sub:'owner-subject',email:'owner@example.test'};
+const encode=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
+async function sign(claims=base,header={alg:'RS256',kid:'mock-kid'}){const data=encode(header)+'.'+encode(claims);return data+'.'+Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',pair.privateKey,new TextEncoder().encode(data))).toString('base64url')}
+let keyCalls=0;globalThis.fetch=async url=>{assert.equal(url,issuer+'/cdn-cgi/access/certs');keyCalls++;return Response.json({keys:[jwk]})};
+let members=[],company=null,writes=0;
+const db={prepare(sql){return {bind(...args){return {sql,args,async first(){
+ if(sql.includes('JOIN companies')){const m=members.find(m=>m.company===args[0]&&m.subject===args[1]&&m.email===args[2]);return m&&company?{...company,role:m.role}:null}
+ if(sql.includes('SELECT 1 AS present'))return members.some(m=>m.company===args[0])?{present:1}:null;
+ throw Error('Unexpected query')},async run(){if(!sql.startsWith('UPDATE companies'))throw Error('Unexpected update');const [name,home_base,equipment,truck_count,service_area,id,companyId,subject,email]=args;const m=members.find(m=>m.company===companyId&&m.subject===subject&&m.email===email&&['owner','admin'].includes(m.role));if(!m||company.id!==id)return {meta:{changes:0}};company={id,name,home_base,equipment,truck_count,service_area};writes++;return {meta:{changes:1}}}}}}},async batch(stmts){const [c,m]=stmts;company??={id:c.args[0],name:c.args[1],equipment:c.args[2],truck_count:0};if(!members.some(x=>x.company===m.args[3]))members.push({company:m.args[0],subject:m.args[1],email:m.args[2],role:'owner'});writes++;return []}};
+const env={WORKSPACE_ACCESS_TEAM_DOMAIN:issuer,WORKSPACE_ACCESS_AUD:aud,WORKSPACE_OWNER_EMAIL:base.email,DB:db};
+const req=(path,token,method='GET',body={},origin='https://freight.test')=>new Request('https://freight.test/api/workspace/'+path,{method,headers:{...(token?{'Cf-Access-Jwt-Assertion':token}:{}),...(method==='POST'?{Origin:origin,'Content-Type':'application/json'}:{})},...(method==='POST'?{body:JSON.stringify(body)}:{})});
+const good=await sign();
+assert.equal((await worker.fetch(req('session',good),{})).status,503);
+assert.equal((await worker.fetch(req('session'),env)).status,401);
+assert.equal((await worker.fetch(req('session',await sign({...base,aud:['other']})),env)).status,401);
+assert.equal((await worker.fetch(req('session',await sign({...base,iss:'https://evil.test'})),env)).status,401);
+assert.equal((await worker.fetch(req('session',await sign({...base,exp:now-1})),env)).status,401);
+assert.equal((await worker.fetch(req('session',await sign({...base,type:'org'})),env)).status,401);
+assert.equal((await worker.fetch(req('session',await sign({...base,sub:''})),env)).status,401);
+assert.equal((await worker.fetch(req('session',await sign(base,{alg:'none',kid:'mock-kid'})),env)).status,401);
+assert.equal((await worker.fetch(req('session',good.split('.').slice(0,2).join('.')+'.AAAA'),env)).status,401);
+let r=await worker.fetch(req('session',good),env);assert.equal(r.status,403);assert.equal((await r.json()).canBootstrap,true);
+const other=await sign({...base,sub:'other-sub',email:'other@example.test'});
+assert.equal((await worker.fetch(req('bootstrap',other,'POST'),env)).status,403);assert.equal(writes,0);
+assert.equal((await worker.fetch(req('bootstrap',good,'POST',{},'https://evil.test'),env)).status,403);
+r=await worker.fetch(req('bootstrap',good,'POST'),env);assert.equal(r.status,200);assert.equal((await r.json()).role,'owner');assert.equal(members.length,1);
+assert.equal((await worker.fetch(req('bootstrap',good,'POST'),env)).status,200);assert.equal(members.length,1);
+const second=await sign({...base,sub:'second-sub'});assert.equal((await worker.fetch(req('bootstrap',second,'POST'),env)).status,403);assert.equal(members.length,1);
+const profile={name:'Test trucking',equipment:'Flatbed',homeBase:'Tampa',truckCount:2,serviceArea:'FL'};
+assert.equal((await worker.fetch(req('profile',good,'POST',{...profile,truckCount:-1}),env)).status,400);
+r=await worker.fetch(req('profile',good,'POST',profile),env);assert.equal(r.status,200);assert.equal((await r.json()).company.name,'Test trucking');
+members.push({company:company.id,subject:'other-sub',email:'other@example.test',role:'member'});
+r=await worker.fetch(req('session',other),env);assert.equal((await r.json()).role,'member');
+assert.equal((await worker.fetch(req('profile',other,'POST',{...profile,name:'Forbidden'}),env)).status,403);
+assert.equal(company.name,'Test trucking');assert.equal((await worker.fetch(req('session',good),env)).headers.get('Cache-Control'),'no-store, private');
+assert.equal(keyCalls,1);
+console.log('PASS: signed Access JWT, issuer/audience/expiry/type/signature, owner allowlist, single initialization, same-origin gate, membership and role checks, profile persistence, no-store.');
