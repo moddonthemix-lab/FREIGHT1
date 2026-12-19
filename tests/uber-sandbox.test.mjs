@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict';
+import worker from '../worker.js';
+const env={UBER_SANDBOX_ENABLED:'true',UBER_SANDBOX_CLIENT_ID:'fake-client',UBER_SANDBOX_CLIENT_SECRET:'fake-secret',UBER_SANDBOX_SCOPE:'freight.carriers.loads',UBER_SEARCH_ACCESS_CODE:'test-code-only-not-real-0123456789'};
+const now=Date.now();const query={lat:27.95,lon:-82.45,radius:100,equipment:'FLAT_BED',start:now,end:now+86400000,destination:{lat:33.749,lon:-84.388,radius:100}};
+const request=(data=query,auth=true,method='POST')=>new Request('https://example.test/api/uber-sandbox/search',{method,headers:{'Content-Type':'application/json',...(auth?{Authorization:'Bearer '+env.UBER_SEARCH_ACCESS_CODE}:{})},...(method==='POST'?{body:JSON.stringify(data)}:{})});
+let calls=[];
+globalThis.fetch=async(url,opt)=>{calls.push({url,opt});if(url==='https://login.uber.com/oauth/v2/token')return Response.json({access_token:'mock-oauth-token',token_type:'Bearer',expires_in:3600});if(url==='https://sandbox-api.uber.com/v1/freight/carriers/loads/search')return Response.json({carrier_loads:[{carrier_load_id:'X1',carrier_load_external_id:'ref',trailer_type:'Flatbed',dead_head:'40mi',carrier_load_properties:{price:'$2000',distance:'460mi',weight:'40000 lb'},stops:[{location_text:'Tampa, FL',stop_task_type:'PURCHASE_ORDER_PICKUP',appointment_start_time:now,formatted_address:'private sandbox address',note:'private note'},{location_text:'Atlanta, GA',stop_task_type:'PURCHASE_ORDER_DROPOFF',appointment_start_time:'2030-01-01T00:00:00Z'}]},{carrier_load_id:'X1',stops:[]}],continuous_token:'test-cursor'});throw Error('Unexpected URL')};
+assert.equal((await worker.fetch(request(),{})).status,503);
+assert.equal((await worker.fetch(request(),{...env,UBER_SANDBOX_SCOPE:'freight.carriers.users.loads'})).status,503);
+assert.equal((await worker.fetch(request(query,false),env)).status,401);
+assert.equal((await worker.fetch(request(query,true,'GET'),env)).status,405);
+assert.equal((await worker.fetch(request({...query,equipment:'UNKNOWN'}),env)).status,400);
+assert.equal((await worker.fetch(request({...query,lat:999}),env)).status,400);
+assert.equal((await worker.fetch(request({...query,end:now+8*86400000}),env)).status,400);
+assert.equal(calls.length,0);
+let r=await worker.fetch(request(),env);assert.equal(r.status,200);let result=await r.json();assert.equal(result.environment,'sandbox');assert.equal(result.items.length,1);assert.equal(result.items[0].price,'$2000');assert.equal(result.items[0].stops[0].appointmentStart,new Date(now).toISOString());assert.equal(result.cursor,'test-cursor');assert(!JSON.stringify(result).includes('mock-oauth-token'));assert(!JSON.stringify(result).includes('private sandbox address'));assert(!JSON.stringify(result).includes('fake-secret'));
+assert.equal(calls.length,2);assert.equal(calls[0].opt.body.get('scope'),'freight.carriers.loads');assert.equal(calls[0].opt.body.get('grant_type'),'client_credentials');const p=JSON.parse(calls[1].opt.body);assert.deepEqual(p.carrier_load_search_filters.equipment_filter.equipment_types,['FLAT_BED']);assert.equal(p.carrier_load_search_filters.destination_filter.center_location.latitude,33.749);assert.equal(p.carrier_load_search_filters.start_time_filter.date_start,now);assert.equal(p.page_size,25);assert.equal(calls[1].opt.headers.Authorization,'Bearer mock-oauth-token');
+assert.equal((await worker.fetch(request(),env)).status,429);
+const orig=Date.now;Date.now=()=>now+5000;try{r=await worker.fetch(request({...query,cursor:'test-cursor'}),env);assert.equal(r.status,200);assert.equal(calls.length,3);assert.equal(JSON.parse(calls[2].opt.body).continuous_token,'test-cursor')}finally{Date.now=orig}
+const {default:authFail}=await import('../worker.js?authfail');globalThis.fetch=async()=>new Response('',{status:403});r=await authFail.fetch(request(),env);assert.equal(r.status,502);assert.match((await r.json()).error,/OAuth returned HTTP 403/);
+const {default:badResponse}=await import('../worker.js?bad');globalThis.fetch=async url=>url.includes('login.uber.com')?Response.json({access_token:'mock',token_type:'Bearer'}):Response.json({unexpected:true});assert.equal((await badResponse.fetch(request(),env)).status,502);
+assert.equal((await worker.fetch(new Request('https://example.test/api/uber-sandbox/book',{method:'POST'}),env)).status,404);
+assert.equal((await worker.fetch(new Request('https://example.test/api/health'),env)).status,200);
+console.log('PASS: disabled mode, auth/scope, validation, sandbox-only OAuth/search, mapping, secret exclusion, pagination, cache, throttling, failures and no booking endpoint.');
