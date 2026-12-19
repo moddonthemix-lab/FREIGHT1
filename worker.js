@@ -132,8 +132,88 @@ async function uberSandboxSearch(request,env){
  }catch{return reply({error:'Uber sandbox request failed or returned an unexpected response.'},502)}finally{uberSearching=false}
 }
 
+
+const workspaceCompanyId='freight-command-primary';
+let workspaceKeyCache=null;
+function workspaceConfig(env){
+ const issuer=String(env.WORKSPACE_ACCESS_TEAM_DOMAIN||'').trim().replace(/\/$/,'');
+ const aud=String(env.WORKSPACE_ACCESS_AUD||'').trim();
+ if(!/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudflareaccess\.com$/i.test(issuer)||!aud||aud.length>128)return null;
+ return {issuer,aud};
+}
+function workspaceB64(value){if(!/^[A-Za-z0-9_-]+$/.test(value)||value.length%4===1)throw Error('Invalid token');const raw=atob(value.replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(value.length/4)*4,'='));return Uint8Array.from(raw,c=>c.charCodeAt(0))}
+function workspaceDecode(value){return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(workspaceB64(value)))}
+async function workspaceKeys(config,kid){
+ const now=Date.now(),prev=workspaceKeyCache;
+ if(prev?.issuer===config.issuer&&prev.expires>now&&prev.keys.some(k=>k.kid===kid))return prev.keys;
+ if(prev?.issuer===config.issuer&&prev.expires>now&&now-prev.fetchedAt<15000)return prev.keys;
+ const r=await fetch(config.issuer+'/cdn-cgi/access/certs',{redirect:'error',headers:{Accept:'application/json'},signal:AbortSignal.timeout(8000)});if(!r.ok)throw Error('Signing keys unavailable');
+ const data=await r.json();if(!Array.isArray(data.keys)||data.keys.length>50)throw Error('Invalid signing keys');
+ const keys=data.keys.filter(k=>k&&k.kty==='RSA'&&typeof k.kid==='string'&&k.n&&k.e&&(!k.alg||k.alg==='RS256')&&(!k.use||k.use==='sig'));
+ workspaceKeyCache={issuer:config.issuer,keys,expires:now+300000,fetchedAt:now};return keys;
+}
+async function workspaceIdentity(request,config){
+ const jwt=request.headers.get('Cf-Access-Jwt-Assertion');if(!jwt||jwt.length>16000)throw Error('Access authentication required');
+ const pieces=jwt.split('.');if(pieces.length!==3)throw Error('Invalid token');
+ const [h,p,s]=pieces,header=workspaceDecode(h),claims=workspaceDecode(p),now=Math.floor(Date.now()/1000);
+ if(header?.alg!=='RS256'||typeof header.kid!=='string'||!header.kid||header.kid.length>256||header.crit!==undefined)throw Error('Invalid JWT algorithm');
+ if(claims?.type!=='app'||claims.iss!==config.issuer||!Array.isArray(claims.aud)||!claims.aud.includes(config.aud)||!Number.isFinite(claims.exp)||claims.exp<=now||!Number.isFinite(claims.iat)||claims.iat>now+30||(claims.nbf!==undefined&&(!Number.isFinite(claims.nbf)||claims.nbf>now+30))||typeof claims.sub!=='string'||!claims.sub||claims.sub.length>256||typeof claims.email!=='string'||!claims.email.includes('@')||claims.email.length>254)throw Error('Invalid Access claims');
+ const keys=await workspaceKeys(config,header.kid),jwk=keys.find(k=>k.kid===header.kid);if(!jwk)throw Error('Unknown signing key');
+ const key=await crypto.subtle.importKey('jwk',jwk,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);
+ if(!await crypto.subtle.verify('RSASSA-PKCS1-v1_5',key,workspaceB64(s),new TextEncoder().encode(h+'.'+p)))throw Error('Invalid signature');
+ return {subject:claims.sub,email:claims.email.trim().toLowerCase()};
+}
+async function workspaceMember(env,identity){
+ return env.DB.prepare('SELECT m.role, c.id, c.name, c.home_base, c.equipment, c.truck_count, c.service_area FROM members m JOIN companies c ON c.id=m.company_id WHERE m.company_id=? AND m.subject=? AND lower(m.email)=?').bind(workspaceCompanyId,identity.subject,identity.email).first()
+}
+function workspaceView(member,identity){return {authenticated:true,email:identity.email,role:member.role,company:{id:member.id,name:member.name,homeBase:member.home_base||'',equipment:member.equipment||'',truckCount:member.truck_count,serviceArea:member.service_area||''}}}
+function workspaceProfileInput(input){
+ const name=typeof input.name==='string'?input.name.trim():'',homeBase=typeof input.homeBase==='string'?input.homeBase.trim():'',equipment=typeof input.equipment==='string'?input.equipment.trim():'',serviceArea=typeof input.serviceArea==='string'?input.serviceArea.trim():'',truckCount=input.truckCount;
+ if(!name||name.length>150||homeBase.length>150||equipment.length>100||serviceArea.length>250||typeof truckCount!=='number'||!Number.isInteger(truckCount)||truckCount<0||truckCount>100000)throw Error('Invalid profile');
+ return {name,homeBase,equipment,truckCount,serviceArea}
+}
+async function workspaceRoute(request,env){
+ const reply=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
+ const path=new URL(request.url).pathname;
+ if(!['/api/workspace/session','/api/workspace/bootstrap','/api/workspace/profile'].includes(path))return reply({error:'Not found'},404);
+ if((path.endsWith('/session')&&request.method!=='GET')||(!path.endsWith('/session')&&request.method!=='POST'))return reply({error:'Method not allowed'},405);
+ if(request.method==='POST'&&(request.headers.get('Origin')!==new URL(request.url).origin||!request.headers.get('Content-Type')?.toLowerCase().startsWith('application/json')))return reply({error:'Same-origin JSON request required'},403);
+ const config=workspaceConfig(env);if(!config)return reply({error:'Secure workspace is not configured.'},503);
+ let identity;try{identity=await workspaceIdentity(request,config)}catch{return reply({error:'Valid Cloudflare Access authentication required.'},401)}
+ const ownerEmail=String(env.WORKSPACE_OWNER_EMAIL||'').trim().toLowerCase();
+ try{
+  let member=await workspaceMember(env,identity);
+  if(path.endsWith('/bootstrap')){
+   if(member){if(!['owner','admin','member'].includes(member.role))return reply({error:'Workspace membership is not authorized.'},403);return reply(workspaceView(member,identity))}
+   if(!ownerEmail||identity.email!==ownerEmail)return reply({error:'Only the configured initial owner may create the first workspace.'},403);
+   // The D1 batch is atomic; an existing member prevents a second owner bootstrap.
+   await env.DB.batch([
+    env.DB.prepare('INSERT OR IGNORE INTO companies (id,name,equipment) VALUES (?,?,?)').bind(workspaceCompanyId,'Freight Command','Flatbed'),
+    env.DB.prepare("INSERT INTO members (company_id,subject,email,role) SELECT ?,?,?,'owner' WHERE NOT EXISTS (SELECT 1 FROM members WHERE company_id=?)").bind(workspaceCompanyId,identity.subject,identity.email,workspaceCompanyId)
+   ]);
+   member=await workspaceMember(env,identity);
+   if(!member||member.role!=='owner')return reply({error:'Workspace already initialized; ask an administrator for access.'},403);
+   return reply(workspaceView(member,identity));
+  }
+  if(!member||!['owner','admin','member'].includes(member.role)){
+   const existing=await env.DB.prepare('SELECT 1 AS present FROM members WHERE company_id=? LIMIT 1').bind(workspaceCompanyId).first();
+   return reply({error:'Authenticated but no company membership.',canBootstrap:!existing&&Boolean(ownerEmail)&&identity.email===ownerEmail},403)
+  }
+  if(path.endsWith('/profile')){
+   if(!['owner','admin'].includes(member.role))return reply({error:'Owner or administrator role required.'},403);
+   let input;try{input=workspaceProfileInput(await uberReadJson(request,8000))}catch{return reply({error:'Invalid company profile.'},400)}
+   // Authorization is rechecked in the write statement to avoid a role-change race.
+   const updated=await env.DB.prepare("UPDATE companies SET name=?,home_base=?,equipment=?,truck_count=?,service_area=? WHERE id=? AND EXISTS (SELECT 1 FROM members WHERE company_id=? AND subject=? AND lower(email)=? AND role IN ('owner','admin'))").bind(input.name,input.homeBase,input.equipment,input.truckCount,input.serviceArea,workspaceCompanyId,workspaceCompanyId,identity.subject,identity.email).run();
+   if(updated.meta?.changes!==1)return reply({error:'Profile update not authorized.'},403);
+   member=await workspaceMember(env,identity);if(!member)return reply({error:'Membership no longer available.'},403)
+  }
+  return reply(workspaceView(member,identity))
+ }catch{return reply({error:'Workspace database unavailable. Verify the initial D1 migration.'},503)}
+}
+
 export default { async fetch(request, env) {
  const url = new URL(request.url);
+ if (url.pathname.startsWith('/api/workspace/')) return workspaceRoute(request,env);
  if (url.pathname === '/api/uber-sandbox/search') return uberSandboxSearch(request,env);
  if (url.pathname === '/api/shippers') return searchShippers(request);
  if (url.pathname === '/api/contracts') return searchContracts(request, env);
